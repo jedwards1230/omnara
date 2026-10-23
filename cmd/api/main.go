@@ -420,6 +420,10 @@ func apiOptions(
 	if err != nil {
 		return nil, err
 	}
+	modelAndMCPAllowlist, err := cfg.ModelAndMCPAllowlist()
+	if err != nil {
+		return nil, err
+	}
 	opts := []httpapi.Option{
 		httpapi.WithHTTPRecorder(metrics.NewHTTPRecorder(metricSet, metrics.SubsystemAPI)),
 		httpapi.WithAgentStreamRecorder(metrics.NewAgentStreamRecorder(metricSet)),
@@ -434,7 +438,11 @@ func apiOptions(
 		httpapi.WithDefaultMachinePools(cfg.DefaultMachinePools),
 		httpapi.WithDefaultModelProvider(cfg.DefaultModelProvider),
 		httpapi.WithModelLimitsCatalog(modelprovider.NewLimitsCatalog()),
-		httpapi.WithEndpointAllowlist(cfg.EndpointAllowlist),
+		// httpapi applies this list only to model provider and MCP requests and
+		// URL checks. Event webhook URLs are checked by the store, which keeps
+		// cfg.EndpointAllowlist, so OMNARA_OUTBOUND_ALLOWED_CIDRS never reaches
+		// them.
+		httpapi.WithEndpointAllowlist(modelAndMCPAllowlist),
 		httpapi.WithHostedCredentialProvisioner(modelprovider.HTTPHostedCredentialProvisioner{
 			BaseURL:    cfg.HostedAPIURL,
 			Token:      cfg.HostedAPIToken,

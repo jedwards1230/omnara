@@ -35,6 +35,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/redistore"
 	"github.com/omnara-ai/omnara/internal/sigv4"
 	"github.com/omnara-ai/omnara/internal/skills"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/webaccess"
@@ -168,7 +169,15 @@ func main() {
 		),
 		httpRecorder,
 	)
-	mcpAuth, webFetcher := newOutboundClients(cfg)
+	// OMNARA_OUTBOUND_ALLOWED_CIDRS reaches only the model provider and MCP
+	// clients; web fetch, search, integrations, machine pools and event
+	// webhooks never see it.
+	modelAndMCPAllowlist, err := cfg.ModelAndMCPAllowlist()
+	if err != nil {
+		log.Error("parse outbound allowed CIDRs", "error", err)
+		os.Exit(1)
+	}
+	mcpAuth, webFetcher := newOutboundClients(cfg, modelAndMCPAllowlist)
 	searchHTTPClient := metrics.NewObservedHTTPClient(
 		outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{}),
 		httpRecorder,
@@ -230,7 +239,7 @@ func main() {
 			Models:               store.Models(),
 			Secrets:              store.Secrets(),
 			HTTPRecorder:         httpRecorder,
-			HTTPTransport:        modelprovider.NewHTTPTransport(cfg.AllowInsecureDev, cfg.EndpointAllowlist),
+			HTTPTransport:        modelprovider.NewHTTPTransport(cfg.AllowInsecureDev, modelAndMCPAllowlist),
 			SigV4CredentialCache: sigV4CredentialCache,
 			OpenRouterAttribution: modelprovider.OpenRouterAttribution{
 				SiteURL:       cfg.OpenRouterSiteURL,
@@ -424,8 +433,12 @@ func main() {
 	}
 }
 
-func newOutboundClients(cfg config.Config) (mcp.AuthOptions, *webaccess.Fetcher) {
-	return mcp.NewAuthOptions(cfg.AllowInsecureDev, cfg.EndpointAllowlist), webaccess.NewFetcher(
+// newOutboundClients builds the MCP clients from modelAndMCPAllowlist and the
+// web fetcher from cfg.WebFetchAllowlist alone.
+func newOutboundClients(
+	cfg config.Config, modelAndMCPAllowlist *ssrf.Allowlist,
+) (mcp.AuthOptions, *webaccess.Fetcher) {
+	return mcp.NewAuthOptions(cfg.AllowInsecureDev, modelAndMCPAllowlist), webaccess.NewFetcher(
 		webaccess.FetcherOptions{AllowLoopback: cfg.AllowInsecureDev, Allowlist: cfg.WebFetchAllowlist},
 	)
 }

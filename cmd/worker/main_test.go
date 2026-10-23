@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -110,9 +112,8 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 		}
 		return allowlist
 	}
-	mcpAuth, fetcher := newOutboundClients(config.Config{
-		EndpointAllowlist: listed(endpoint), WebFetchAllowlist: listed(fetched),
-	})
+	cfg := config.Config{EndpointAllowlist: listed(endpoint), WebFetchAllowlist: listed(fetched)}
+	mcpAuth, fetcher := newOutboundClients(cfg, cfg.EndpointAllowlist)
 	get := func(client *http.Client, target string) error {
 		response, err := client.Get(target)
 		if err == nil {
@@ -139,5 +140,46 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 	}
 	if err := get(mcpAuth.HTTPClient, endpoint.URL); !errors.Is(err, ssrf.ErrBlockedAddress) {
 		t.Fatalf("OAuth client plain HTTP outside development mode error = %v, want ErrBlockedAddress", err)
+	}
+}
+
+// TestOutboundClientsScopeOutboundAllowedCIDRs shows that
+// OMNARA_OUTBOUND_ALLOWED_CIDRS reaches the MCP clients over HTTPS only and
+// never the web fetcher.
+func TestOutboundClientsScopeOutboundAllowedCIDRs(t *testing.T) {
+	tlsEndpoint := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsEndpoint.Close()
+	plainEndpoint := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer plainEndpoint.Close()
+	// ParseAllowedPrefixes rejects loopback; build the prefix directly.
+	outbound := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	cfg := config.Config{}
+	mcpAuth, fetcher := newOutboundClients(cfg, cfg.EndpointAllowlist.WithHTTPSOnly(outbound))
+	get := func(client *http.Client, target string) error {
+		response, err := client.Get(target)
+		if err == nil {
+			_ = response.Body.Close()
+		}
+		return err
+	}
+	// The test server's certificate is untrusted, so a verification error
+	// proves the guard let the connection through.
+	var certErr *tls.CertificateVerificationError
+	if err := get(mcpAuth.EndpointHTTPClient, tlsEndpoint.URL); !errors.As(err, &certErr) {
+		t.Fatalf("MCP endpoint client over HTTPS error = %v, want a certificate error after connecting", err)
+	}
+	if err := get(mcpAuth.HTTPClient, tlsEndpoint.URL); !errors.As(err, &certErr) {
+		t.Fatalf("MCP OAuth client over HTTPS error = %v, want a certificate error after connecting", err)
+	}
+	if err := get(mcpAuth.EndpointHTTPClient, plainEndpoint.URL); !errors.Is(err, ssrf.ErrBlockedAddress) {
+		t.Fatalf("MCP endpoint client over plain HTTP error = %v, want ErrBlockedAddress", err)
+	}
+	_, err := fetcher.Fetch(context.Background(), webaccess.FetchRequest{URL: tlsEndpoint.URL})
+	if providerErr, ok := webaccess.AsProviderError(err); !ok || providerErr.Code != webaccess.ErrorCodeFetchBlocked {
+		t.Fatalf("web fetcher to an outbound-allowlisted address error = %v, want %s", err, webaccess.ErrorCodeFetchBlocked)
+	}
+	unlisted, _ := newOutboundClients(cfg, cfg.EndpointAllowlist)
+	if err := get(unlisted.EndpointHTTPClient, tlsEndpoint.URL); !errors.Is(err, ssrf.ErrBlockedAddress) {
+		t.Fatalf("MCP endpoint client without the outbound list error = %v, want ErrBlockedAddress", err)
 	}
 }

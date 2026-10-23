@@ -11,6 +11,8 @@ import (
 
 type Allowlist struct {
 	entries []allowEntry
+	// httpsOnly holds OMNARA_OUTBOUND_ALLOWED_CIDRS prefixes; see WithHTTPSOnly.
+	httpsOnly []netip.Prefix
 }
 
 type allowEntry struct {
@@ -76,7 +78,7 @@ func alwaysBlockedPrefix(prefix netip.Prefix) bool {
 }
 
 func (a *Allowlist) PermitsIP(ip net.IP, port uint16, allowLoopback bool) bool {
-	return a.Contains(ip, port) || IsAllowedIP(ip, allowLoopback)
+	return a.Contains(ip, port) || a.containsHTTPSOnly(ip) || IsAllowedIP(ip, allowLoopback)
 }
 
 func (a *Allowlist) PermitsLocalhost(port uint16) bool {
@@ -129,7 +131,7 @@ func isAlwaysBlocked(ip net.IP) bool {
 }
 
 func (a *Allowlist) blocked(host, port string, literal, plainHTTP bool) error {
-	listed := a.Configured()
+	listed := a.Configured() || (!plainHTTP && a.hasHTTPSOnly())
 	switch {
 	case !listed && literal:
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, host)
